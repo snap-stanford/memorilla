@@ -40,6 +40,7 @@ from memorilla.memory import (
     DEFAULT_NUM_MEMORIES,
     DEFAULT_NUM_SELF_ATTN_LAYERS,
     MemoryModule,
+    slot_orthogonality_loss,
 )
 from memorilla.paths import DATA_DIR, DATA_REPO, DEFAULT_DECODER, DEFAULT_ENCODER, MODEL_CACHE_DIR, resolve
 from memorilla.utils import DEFAULT_SEED, MEMORY_PREFIX, load_memory_state, read_recipe, str2bool
@@ -134,6 +135,19 @@ class MemoryTrainingModule(pl.LightningModule):
         if unexpected:
             rank_zero_warn(f"Ignored (not part of this architecture): {unexpected}")
 
+    def _shared_step(self, batch: dict[str, torch.Tensor], prefix: str, sync_dist: bool = False) -> torch.Tensor:
+        """Compute LM loss plus optional slot-orthogonality penalty and log components."""
+        output, memory_tokens = self.llm(**batch, return_memory_tokens=True)
+        lm_loss = output.loss
+        ortho_loss = slot_orthogonality_loss(memory_tokens, margin=self.hparams.slot_ortho_margin)
+        weight = self.hparams.slot_ortho_weight
+        loss = lm_loss + weight * ortho_loss if weight > 0 else lm_loss
+        on_step = prefix == "train"
+        self.log(f"{prefix}_loss", loss.detach(), on_step=on_step, on_epoch=True, prog_bar=True, sync_dist=sync_dist)
+        self.log(f"{prefix}_lm_loss", lm_loss.detach(), on_step=on_step, on_epoch=True, sync_dist=sync_dist)
+        self.log(f"{prefix}_ortho_loss", ortho_loss.detach(), on_step=on_step, on_epoch=True, sync_dist=sync_dist)
+        return loss
+
     def training_step(self, batch: dict[str, torch.Tensor], batch_idx: int) -> torch.Tensor:
         """One optimisation step; the logged training loss is this process's (no cross-GPU synchronisation per step).
 
@@ -142,11 +156,9 @@ class MemoryTrainingModule(pl.LightningModule):
             batch_idx: Batch index.
 
         Returns:
-            The answer-token loss.
+            The combined training loss.
         """
-        loss = self.llm(**batch).loss
-        self.log("train_loss", loss.detach(), on_step=True, on_epoch=True, prog_bar=True)
-        return loss
+        return self._shared_step(batch, "train", sync_dist=False)
 
     def validation_step(self, batch: dict[str, torch.Tensor], batch_idx: int) -> torch.Tensor:
         """One validation step; the validation loss is averaged over all processes at the end of validation.
@@ -156,11 +168,9 @@ class MemoryTrainingModule(pl.LightningModule):
             batch_idx: Batch index.
 
         Returns:
-            The answer-token loss.
+            The combined validation loss.
         """
-        loss = self.llm(**batch).loss
-        self.log("val_loss", loss.detach(), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
-        return loss
+        return self._shared_step(batch, "val", sync_dist=True)
 
     def configure_optimizers(self) -> tuple[list[torch.optim.Optimizer], list[dict[str, Any]]]:
         """AdamW over the memory parameters with linear warmup followed by cosine decay to 10% of the peak rate.
@@ -293,6 +303,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--val_check_interval", type=float, default=1.0, help="Fraction of an epoch between validations."
     )
     optimisation.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Random seed.")
+    optimisation.add_argument(
+        "--slot_ortho_weight",
+        type=float,
+        default=0.0,
+        help="Weight of the slot-orthogonality diversity penalty (0 disables it).",
+    )
+    optimisation.add_argument(
+        "--slot_ortho_margin",
+        type=float,
+        default=0.0,
+        help="Allowed cosine similarity margin before penalising slot overlap.",
+    )
 
     infrastructure = parser.add_argument_group("infrastructure")
     infrastructure.add_argument("--devices", type=int, default=1, help="GPUs per node (-1 uses all).")

@@ -87,7 +87,8 @@ class MemoryLLM(nn.Module):
         doc_padding_mask: torch.Tensor,
         question_embeds: torch.Tensor,
         labels: torch.Tensor | None = None,
-    ) -> CausalLMOutputWithPast:
+        return_memory_tokens: bool = False,
+    ) -> CausalLMOutputWithPast | tuple[CausalLMOutputWithPast, torch.Tensor]:
         """Run the memory module and the decoder.
 
         Args:
@@ -97,11 +98,13 @@ class MemoryLLM(nn.Module):
             doc_padding_mask: ``[batch, num_docs]`` with True at padding positions.
             question_embeds: Question embeddings ``[batch, embedding_dim]``.
             labels: Target ids with -100 at ignored positions, or None.
+            return_memory_tokens: If True, also return the generated memory tokens.
 
         Returns:
-            The decoder output; ``loss`` is set when ``labels`` is given.
+            The decoder output (or ``(output, memory_tokens)`` when ``return_memory_tokens`` is True).
         """
         memory_tokens = self.memory(doc_embeds, doc_padding_mask, question_embeds)
         inputs_embeds = self.text_model.get_input_embeddings()(input_ids)
         inputs_embeds = inject_memory(inputs_embeds, memory_tokens, input_ids, self.memory_token_id)
-        return self.text_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels)
+        output = self.text_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels)
+        return (output, memory_tokens) if return_memory_tokens else output

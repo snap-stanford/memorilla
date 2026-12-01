@@ -1,12 +1,12 @@
 """Training-time wrapper: a frozen Hugging Face decoder whose ``<|memory|>`` positions carry memory tokens."""
 
-import importlib
 import logging
 
 import torch
 import torch.nn as nn
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.modeling_outputs import CausalLMOutputWithPast
+from transformers.utils import is_flash_attn_2_available
 
 from memorilla.memory import MemoryModule
 from memorilla.utils import prepare_tokenizer
@@ -14,33 +14,17 @@ from memorilla.utils import prepare_tokenizer
 LOGGER = logging.getLogger(__name__)
 
 
-def _can_import_flash_attn() -> bool:
-    """Return True when ``flash_attn`` can be imported."""
-    try:
-        importlib.import_module("flash_attn")
-    except ImportError:
-        return False
-    return True
-
-
 def _resolve_attn_implementation(attn_implementation: str) -> str:
-    """Fall back from ``flash_attention_2`` to ``sdpa`` when CUDA or ``flash_attn`` is unavailable.
+    """Fall back from ``flash_attention_2`` to ``sdpa`` when FlashAttention 2 cannot run on this host.
 
     Args:
         attn_implementation: Requested decoder attention implementation.
 
     Returns:
-        ``"sdpa"`` when ``flash_attention_2`` cannot run on the current host; otherwise ``attn_implementation``.
+        ``"sdpa"`` when ``flash_attention_2`` is requested but unavailable; otherwise ``attn_implementation``.
     """
-    if attn_implementation != "flash_attention_2":
-        return attn_implementation
-    if not torch.cuda.is_available():
-        LOGGER.warning("CUDA is not available; switching attention implementation from 'flash_attention_2' to 'sdpa'.")
-        return "sdpa"
-    if not _can_import_flash_attn():
-        LOGGER.warning(
-            "flash_attn could not be imported; switching attention implementation from 'flash_attention_2' to 'sdpa'."
-        )
+    if attn_implementation == "flash_attention_2" and not is_flash_attn_2_available():
+        LOGGER.warning("flash_attention_2 is unavailable (it needs CUDA and flash_attn); falling back to sdpa.")
         return "sdpa"
     return attn_implementation
 

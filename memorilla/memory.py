@@ -284,6 +284,9 @@ class MemoryModule(nn.Module):
         k = min(self.num_memories, scores.size(1))
         top_indices = scores.topk(k, dim=-1).indices
         slots = torch.gather(doc_embeds, 1, top_indices.unsqueeze(-1).expand(-1, -1, doc_embeds.size(-1)))
+        if doc_padding_mask is not None:
+            selected_padding = torch.gather(doc_padding_mask, 1, top_indices)
+            slots = slots.masked_fill(selected_padding.unsqueeze(-1), 0.0)
         if k < self.num_memories:
             padding = slots.new_zeros(batch_size, self.num_memories - k, doc_embeds.size(-1))
             slots = torch.cat([slots, padding], dim=1)

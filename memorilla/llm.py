@@ -1,12 +1,32 @@
 """Training-time wrapper: a frozen Hugging Face decoder whose ``<|memory|>`` positions carry memory tokens."""
 
+import logging
+
 import torch
 import torch.nn as nn
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.modeling_outputs import CausalLMOutputWithPast
+from transformers.utils import is_flash_attn_2_available
 
 from memorilla.memory import MemoryModule
 from memorilla.utils import prepare_tokenizer
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _resolve_attn_implementation(attn_implementation: str) -> str:
+    """Fall back from ``flash_attention_2`` to ``sdpa`` when FlashAttention 2 cannot run on this host.
+
+    Args:
+        attn_implementation: Requested decoder attention implementation.
+
+    Returns:
+        ``"sdpa"`` when ``flash_attention_2`` is requested but unavailable; otherwise ``attn_implementation``.
+    """
+    if attn_implementation == "flash_attention_2" and not is_flash_attn_2_available():
+        LOGGER.warning("flash_attention_2 is unavailable (it needs CUDA and flash_attn); falling back to sdpa.")
+        return "sdpa"
+    return attn_implementation
 
 
 def inject_memory(
@@ -66,6 +86,7 @@ class MemoryLLM(nn.Module):
         """
         super().__init__()
         self.memory = memory
+        attn_implementation = _resolve_attn_implementation(attn_implementation)
         self.text_model = AutoModelForCausalLM.from_pretrained(
             decoder,
             cache_dir=cache_dir,

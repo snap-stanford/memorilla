@@ -68,9 +68,10 @@ def test_output_shape(num_self_attn_layers: int, retrieval_init: bool) -> None:
 
 
 @pytest.mark.parametrize("num_self_attn_layers", [0, 1])
-def test_padding_positions_are_ignored(num_self_attn_layers: int) -> None:
+@pytest.mark.parametrize("retrieval_init", [False, True])
+def test_padding_positions_are_ignored(num_self_attn_layers: int, retrieval_init: bool) -> None:
     """Changing the content of padded documents does not change the output."""
-    memory = make_memory(num_self_attn_layers=num_self_attn_layers)
+    memory = make_memory(num_self_attn_layers=num_self_attn_layers, retrieval_init=retrieval_init)
     docs, mask, question = random_inputs()
     reference = memory(docs, mask, question)
 
@@ -106,7 +107,7 @@ def test_retrieval_init_uses_most_similar_documents() -> None:
     assert slots.shape == (1, NUM_MEMORIES, EMBEDDING_DIM)
     torch.testing.assert_close(slots[0, 0], docs[0, 1])
     torch.testing.assert_close(slots[0, 1], docs[0, 0])
-    assert torch.equal(slots[0, 3:], torch.zeros(NUM_MEMORIES - 3, EMBEDDING_DIM))
+    assert torch.equal(slots[0, 2:], torch.zeros(NUM_MEMORIES - 2, EMBEDDING_DIM))
 
 
 def test_question_conditions_the_output() -> None:

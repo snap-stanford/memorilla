@@ -111,6 +111,31 @@ def _count_layers(state: dict[str, torch.Tensor], pattern: str) -> int:
     return len(indices)
 
 
+def slot_orthogonality_loss(memory_tokens: torch.Tensor, margin: float = 0.0) -> torch.Tensor:
+    """Mean squared excess of the off-diagonal |cosine similarity| between memory slots over ``margin``.
+
+    Args:
+        memory_tokens: Memory tokens ``[batch, num_memories, output_dim]``.
+        margin: Similarity in ``[0, 1)`` that is not penalised.
+
+    Returns:
+        Scalar float32 penalty in ``[0, 1]``; 0 when every pair of slots has ``|cos| <= margin``.
+
+    Raises:
+        ValueError: If ``margin`` is outside ``[0, 1)``.
+    """
+    if not 0.0 <= margin < 1.0:
+        raise ValueError(f"margin must be in [0, 1), got {margin}")
+    num_slots = memory_tokens.size(1)
+    normed = F.normalize(memory_tokens.float(), dim=-1)
+    if num_slots < 2:
+        return normed.new_zeros(())
+    similarity = normed @ normed.transpose(1, 2)
+    off_diagonal = ~torch.eye(num_slots, dtype=torch.bool, device=similarity.device)
+    excess = (similarity[:, off_diagonal].abs() - margin).clamp(min=0.0)
+    return excess.pow(2).mean()
+
+
 def _multihead_attention(embedding_dim: int, num_heads: int, dropout: float) -> nn.MultiheadAttention:
     """Build a batch-first multi-head attention layer.
 

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import torch
 
-from memorilla.memory import DEFAULT_NUM_MEMORIES, MemoryConfig, MemoryModule
+from memorilla.memory import DEFAULT_NUM_MEMORIES, MemoryConfig, MemoryModule, slot_orthogonality_loss
 from memorilla.utils import CHECKPOINT_FILE, CONFIG_FILE, load_memory_state
 
 EMBEDDING_DIM = 32
@@ -243,3 +243,37 @@ def test_memory_cache_rejects_mismatched_batches() -> None:
     module = MemoryModule(embedding_dim=16, output_dim=12, num_memories=4, num_heads=2).eval()
     with pytest.raises(ValueError, match="collections"):
         module.read_cache(module.write_cache(torch.randn(2, 5, 16)), torch.randn(3, 16))
+
+
+@pytest.mark.parametrize(
+    ("tokens", "margin", "expected"),
+    [
+        (torch.eye(4).unsqueeze(0), 0.0, 0.0),
+        (torch.ones(2, 4, 8), 0.0, 1.0),
+        (torch.ones(2, 4, 8), 0.25, 0.75**2),
+        (torch.tensor([[[1.0, 0.0], [0.2, (1 - 0.04) ** 0.5]]]), 0.2, 0.0),
+        (torch.randn(2, 1, 8, dtype=torch.bfloat16), 0.0, 0.0),
+    ],
+    ids=["orthogonal", "identical", "identical-with-margin", "within-margin", "single-slot-bf16"],
+)
+def test_slot_orthogonality_loss_values(tokens: torch.Tensor, margin: float, expected: float) -> None:
+    """Orthogonal, identical, margin-clamped, and single-slot cases return the expected float32 scalar."""
+    loss = slot_orthogonality_loss(tokens, margin=margin)
+    assert loss.dtype == torch.float32
+    assert torch.isclose(loss, torch.tensor(expected), atol=1e-6)
+
+
+def test_slot_orthogonality_loss_gradients() -> None:
+    """Gradients from slot_orthogonality_loss reach memory_queries."""
+    memory = make_memory().train()
+    docs, mask, question = random_inputs()
+    loss = slot_orthogonality_loss(memory(docs, mask, question))
+    loss.backward()
+    assert memory.memory_queries.grad is not None and memory.memory_queries.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize("margin", [-0.1, 1.0, 1.5])
+def test_slot_orthogonality_loss_rejects_invalid_margin(margin: float) -> None:
+    """Margins outside [0, 1) raise ValueError."""
+    with pytest.raises(ValueError, match="margin"):
+        slot_orthogonality_loss(torch.ones(1, 2, 4), margin=margin)

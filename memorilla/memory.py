@@ -112,22 +112,27 @@ def _count_layers(state: dict[str, torch.Tensor], pattern: str) -> int:
 
 
 def slot_orthogonality_loss(memory_tokens: torch.Tensor, margin: float = 0.0) -> torch.Tensor:
-    """Mean squared excess off-diagonal cosine similarity across memory slots.
+    """Mean squared excess of the off-diagonal |cosine similarity| between memory slots over ``margin``.
 
     Args:
-        memory_tokens: Output memory tokens ``[batch, num_memories, output_dim]``.
-        margin: Allowed similarity threshold in ``[0, 1)`` before penalizing overlap.
+        memory_tokens: Memory tokens ``[batch, num_memories, output_dim]``.
+        margin: Similarity in ``[0, 1)`` that is not penalised.
 
     Returns:
-        Scalar penalty in ``[0, 1]`` (0 when all off-diagonal pairs have ``|cos| <= margin``).
+        Scalar float32 penalty in ``[0, 1]``; 0 when every pair of slots has ``|cos| <= margin``.
+
+    Raises:
+        ValueError: If ``margin`` is outside ``[0, 1)``.
     """
+    if not 0.0 <= margin < 1.0:
+        raise ValueError(f"margin must be in [0, 1), got {margin}")
     num_slots = memory_tokens.size(1)
+    normed = F.normalize(memory_tokens.float(), dim=-1)
     if num_slots < 2:
-        return memory_tokens.new_zeros(())
-    normed = F.normalize(memory_tokens.float(), p=2, dim=-1)
-    sim = torch.bmm(normed, normed.transpose(1, 2))
-    eye = torch.eye(num_slots, device=sim.device, dtype=torch.bool).unsqueeze(0)
-    excess = (sim.masked_select(~eye).abs() - margin).clamp(min=0.0)
+        return normed.new_zeros(())
+    similarity = normed @ normed.transpose(1, 2)
+    off_diagonal = ~torch.eye(num_slots, dtype=torch.bool, device=similarity.device)
+    excess = (similarity[:, off_diagonal].abs() - margin).clamp(min=0.0)
     return excess.pow(2).mean()
 
 

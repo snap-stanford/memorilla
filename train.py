@@ -141,7 +141,9 @@ class MemoryTrainingModule(pl.LightningModule):
         weight = self.hparams.slot_ortho_weight
         if weight <= 0:
             loss = self.llm(**batch).loss
-            self.log(f"{prefix}_loss", loss.detach(), on_step=on_step, on_epoch=True, prog_bar=True, sync_dist=sync_dist)
+            self.log(
+                f"{prefix}_loss", loss.detach(), on_step=on_step, on_epoch=True, prog_bar=True, sync_dist=sync_dist
+            )
             return loss
 
         output, memory_tokens = self.llm(**batch, return_memory_tokens=True)

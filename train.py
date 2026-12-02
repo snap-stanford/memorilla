@@ -137,12 +137,17 @@ class MemoryTrainingModule(pl.LightningModule):
 
     def _shared_step(self, batch: dict[str, torch.Tensor], prefix: str, sync_dist: bool = False) -> torch.Tensor:
         """Compute LM loss plus optional slot-orthogonality penalty and log components."""
+        on_step = prefix == "train"
+        weight = self.hparams.slot_ortho_weight
+        if weight <= 0:
+            loss = self.llm(**batch).loss
+            self.log(f"{prefix}_loss", loss.detach(), on_step=on_step, on_epoch=True, prog_bar=True, sync_dist=sync_dist)
+            return loss
+
         output, memory_tokens = self.llm(**batch, return_memory_tokens=True)
         lm_loss = output.loss
         ortho_loss = slot_orthogonality_loss(memory_tokens, margin=self.hparams.slot_ortho_margin)
-        weight = self.hparams.slot_ortho_weight
-        loss = lm_loss + weight * ortho_loss if weight > 0 else lm_loss
-        on_step = prefix == "train"
+        loss = lm_loss + weight * ortho_loss
         self.log(f"{prefix}_loss", loss.detach(), on_step=on_step, on_epoch=True, prog_bar=True, sync_dist=sync_dist)
         self.log(f"{prefix}_lm_loss", lm_loss.detach(), on_step=on_step, on_epoch=True, sync_dist=sync_dist)
         self.log(f"{prefix}_ortho_loss", ortho_loss.detach(), on_step=on_step, on_epoch=True, sync_dist=sync_dist)

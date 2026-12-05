@@ -88,7 +88,7 @@ profiles are released with the dataset (`raw/personas/`, with the seed persona o
 | --- | --- | --- | --- |
 | 1. Question categories: the 10 most testable dimensions of the persona | `categories.txt` | `gpt-5.1` | `none` |
 | 2. Chat topics: 200 one-sentence scenarios covering every facet of the persona, early sceptical and later reliant phases, and requests secretly related to hidden projects | `chat_topics.txt` | `gpt-5.1` | `none` |
-| 3. Chats: one two-turn chat per topic; the user's traits are shown, never stated | `chats/<topic index>.txt` | `gpt-5-mini` | `minimal` |
+| 3. Chats: one two-turn chat per topic; the user's traits are shown, never stated | `chats/<topic index>.txt` | `gpt-5-mini` | `minimal` (see [Regenerating PV4](#regenerating-pv4)) |
 | 4. Questions: 15 requested per category, each with a reference answer, four distractors and a rationale | `qa/<category index>.txt` | `gpt-5.1` | `none` |
 | 5. Question table: parse the questions, drop malformed ones, and move each reference to a random letter with `random.Random(42)` | `qa.csv` | | |
 | 6. Dataset: per-user splits, chats attached as documents, hard-subset flags | `{train,validation,test}.parquet`, `user_splits.csv` | | |
@@ -126,6 +126,12 @@ python -m personalizationv4.build_dataset --users_dir pv4_data/users --output_di
   `6-125` and `126-155`) choose which users go to train/validation and to test.
 - Generation is resumable: every output is written atomically and existing files are never requested again, so an
   interrupted or partially failed run is completed by rerunning the same command.
+- The chats default to `gpt-6.1-terra` with reasoning effort `none`. The released data used `gpt-5-mini` with `minimal`
+  (table above), but OpenAI shuts `gpt-5-mini` down on December 11, 2026 and names `gpt-6.1-terra` as its replacement
+  ([deprecations](https://developers.openai.com/api/docs/deprecations)); `gpt-6.1-terra` has no `minimal` effort, so
+  the default uses its lowest, `none`. Generation never re-requests existing files, so to finish a run started with the
+  old default, pass `--chat_model gpt-5-mini --chat_reasoning_effort minimal` before that date, or start a new output
+  directory, to keep one chat model per dataset.
 - `--model`, `--chat_model`, the reasoning efforts, `--num_categories`, `--num_topics`, `--num_questions`,
   `--max_workers` and `--seed` are configurable; `python -m personalizationv4.generate --help` lists them.
 - Model outputs are sampled, so a new run produces a new dataset. The hard subset is defined on the released questions;

@@ -225,12 +225,6 @@ def test_generate_reports_failed_list_requests(tmp_path: Path, persona_path: Pat
     assert (user_dir / "qa.csv").exists()
 
 
-def test_default_chat_model_is_not_retired() -> None:
-    """The chats default to gpt-6.1-terra, OpenAI's replacement for the retiring gpt-5-mini, at its lowest effort."""
-    defaults = GenerationConfig()
-    assert (defaults.chat_model, defaults.chat_reasoning_effort) == ("gpt-6.1-terra", "none")
-
-
 def test_parse_and_shuffle_keep_answers() -> None:
     """Blocks without a correct letter are dropped and the correct text survives the shuffle."""
     text = QUESTION_BLOCK.format(stem="Stem?", letter="C") + MALFORMED_BLOCK

@@ -61,8 +61,8 @@ class GenerationConfig:
 
     model: str = "gpt-5.1"
     reasoning_effort: str = "none"
-    chat_model: str = "gpt-5-mini"
-    chat_reasoning_effort: str = "minimal"
+    chat_model: str = "gpt-6.1-terra"
+    chat_reasoning_effort: str = "none"
     num_categories: int = 10
     num_topics: int = 200
     num_questions: int = 15

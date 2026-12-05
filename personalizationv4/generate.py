@@ -59,8 +59,8 @@ class GenerationConfig:
         seed: Seed of the answer-position shuffle.
     """
 
-    model: str = "gpt-5.1"
-    reasoning_effort: str = "none"
+    model: str = "gpt-6.2-sol"
+    reasoning_effort: str = "low"
     chat_model: str = "gpt-6.1-terra"
     chat_reasoning_effort: str = "none"
     num_categories: int = 10

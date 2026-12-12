@@ -257,7 +257,7 @@ def exact_match(predictions: Sequence[str], references: Sequence[str]) -> float:
 
 
 def first_polarity(text: str) -> str | None:
-    """Return the leading yes/no/maybe of a text, skipping list markers and quotes.
+    """Return the leading yes/no/maybe of a text, skipping list markers, quotes and emphasis.
 
     Args:
         text: Input text.
@@ -271,6 +271,9 @@ def first_polarity(text: str) -> str | None:
     for _ in range(MAX_PREFIX_STRIPS):
         if not text:
             return None
+        if emphasis := re.match(r"(\*{1,2})([^*\s]+)\1(?=[.,!?:;\s]|$)", text):
+            text = emphasis.group(2)
+            break
         if text[0] in LIST_MARKERS:
             text = text[1:].lstrip()
         elif text[0] in QUOTES:

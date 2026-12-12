@@ -79,6 +79,12 @@ def test_exact_match() -> None:
         ("Yes. The study shows", "yes"),
         ("no", "no"),
         ("Maybe, it depends", "maybe"),
+        ("**Yes**. The study shows", "yes"),
+        ("- **No.**", "no"),
+        ("**Maybe:** it depends", "maybe"),
+        ("**Yesterday**", None),
+        ("*Yes!*", "yes"),
+        ("**Yes**terday", None),
         ("- Yes.", "yes"),
         ('"No," the authors say', "no"),
         ("1. Maybe", "maybe"),
@@ -172,6 +178,7 @@ def test_compute_metrics_dispatch_and_validation() -> None:
     scores = compute_metrics(EXACT_MATCH, (EXACT_MATCH, "bleu1", "rougeL"), ["Paris"], ["paris"])
     assert list(scores) == [EXACT_MATCH, "bleu1", "rougeL"] and scores[EXACT_MATCH] == 1.0
     assert compute_metrics(POLARITY, (ACCURACY,), ["no"], ["No."]) == {ACCURACY: 1.0}
+    assert compute_metrics(POLARITY, (ACCURACY,), ["**Yes**.", "**Maybe.**"], ["Yes.", "No."]) == {ACCURACY: 0.5}
     with pytest.raises(ValueError):
         compute_metrics(POLARITY, (EXACT_MATCH,), ["no"], ["no"])
     with pytest.raises(ValueError):

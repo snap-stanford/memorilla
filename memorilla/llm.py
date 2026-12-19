@@ -46,7 +46,26 @@ def inject_memory(
 
     Returns:
         A new embedding tensor with the memory tokens scattered in.
+
+    Raises:
+        ValueError: If ``memory_tokens`` and ``input_ids`` disagree on the batch size, or any row of ``input_ids``
+            holds a number of ``memory_token_id`` positions other than ``num_memories``.
     """
+    batch_size = input_ids.size(0)
+    if memory_tokens.size(0) != batch_size:
+        raise ValueError(
+            f"inject_memory got {memory_tokens.size(0)} rows of memory tokens for {batch_size} rows of input_ids."
+        )
+
+    num_memories = memory_tokens.size(1)
+    counts = (input_ids == memory_token_id).sum(dim=1)
+    if not bool((counts == num_memories).all()):
+        raise ValueError(
+            f"Every row of input_ids must contain exactly {num_memories} memory placeholders "
+            f"(token id {memory_token_id}); got per-row counts {counts.tolist()}. Check that the collator's "
+            f"num_memories matches the memory module's, and that the chat template keeps the memory placeholder."
+        )
+
     hidden_size = inputs_embeds.size(-1)
     flat_embeds = inputs_embeds.reshape(-1, hidden_size)
     flat_memory = memory_tokens.reshape(-1, hidden_size).to(dtype=inputs_embeds.dtype)

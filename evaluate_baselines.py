@@ -1,12 +1,15 @@
-"""Evaluate the text-only baselines: closed-book, retrieval (RAG-k) and full context.
+"""Evaluate the text-only baselines: closed-book, retrieval (RAG-k), full context and precomputed contexts.
 
-Documents go into the user turn as text (most similar first for RAG, stored order for full context), then the question
-and suffix; over-long prompts are truncated from the front. Outputs and scoring match evaluate.py.
+Documents go into the user turn as text (most similar first for RAG, stored order for full context, provided order for
+precomputed contexts), then the question and suffix; over-long prompts are truncated from the front. Outputs and
+scoring match evaluate.py.
 """
 
 import argparse
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -42,7 +45,11 @@ if TYPE_CHECKING:
 CLOSED_BOOK = "closed_book"
 RAG = "rag"
 FULL_CONTEXT = "full_context"
-METHODS = (CLOSED_BOOK, RAG, FULL_CONTEXT)
+PRECOMPUTED = "precomputed"
+METHODS = (CLOSED_BOOK, RAG, FULL_CONTEXT, PRECOMPUTED)
+REQUIRED_CONTEXT_FIELDS = frozenset({"benchmark", "row", "question", "contexts"})
+MISSING_ROWS_PREVIEW = 5
+QUESTION_PREVIEW_CHARS = 200
 GENERATION_RESERVE = 32
 DOCUMENT_SEPARATOR = "\n\n"
 CONTEXT_FILE = "context.json"
@@ -76,8 +83,55 @@ class PromptSet:
     yarn_factor: float | None
 
 
-def parse_args() -> argparse.Namespace:
+def _require_contexts_file(path: str | Path) -> Path:
+    """Resolve a contexts path against ``MEMORILLA_HOME`` and verify it is an existing file.
+
+    Args:
+        path: Absolute path, or path relative to ``MEMORILLA_HOME``.
+
+    Returns:
+        The resolved file path.
+
+    Raises:
+        FileNotFoundError: If the resolved path does not exist.
+        IsADirectoryError: If the resolved path is a directory.
+    """
+    resolved = resolve(path)
+    if not resolved.exists():
+        raise FileNotFoundError(f"Contexts file not found: {resolved}")
+    if resolved.is_dir():
+        raise IsADirectoryError(f"Contexts path is a directory, expected a JSONL file: {resolved}")
+    return resolved
+
+
+def _validate_contexts_arg(method: str, contexts: str | Path | None, *, check_file: bool = True) -> None:
+    """Validate ``(method, contexts)`` and optionally check that the contexts file exists.
+
+    Args:
+        method: Baseline method name.
+        contexts: Path passed via ``--contexts``, or None.
+        check_file: Whether to verify that ``contexts`` points to an existing file.
+
+    Raises:
+        ValueError: If ``method`` is unknown or ``(method, contexts)`` is invalid.
+        FileNotFoundError: If ``check_file`` is True and the file does not exist.
+        IsADirectoryError: If ``check_file`` is True and the path is a directory.
+    """
+    if method not in METHODS:
+        raise ValueError(f"Unknown method {method!r}; expected one of {METHODS}.")
+    if method == PRECOMPUTED and (contexts is None or not str(contexts).strip()):
+        raise ValueError("--contexts is required with --method precomputed.")
+    if method != PRECOMPUTED and contexts is not None:
+        raise ValueError("--contexts is only valid with --method precomputed.")
+    if check_file and method == PRECOMPUTED and contexts is not None:
+        _require_contexts_file(contexts)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments.
+
+    Args:
+        argv: Optional argument list; defaults to ``sys.argv[1:]``.
 
     Returns:
         The parsed arguments.
@@ -86,6 +140,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--benchmark", type=str, required=True, help="Registered benchmark name, or 'all'.")
     parser.add_argument("--method", type=str, choices=METHODS, required=True, help="Baseline to run.")
     parser.add_argument("--top_k", type=int, default=5, help="Documents retrieved per question with --method rag.")
+    parser.add_argument("--contexts", type=str, default=None, help="JSONL contexts file (with --method precomputed).")
     parser.add_argument("--decoder", type=str, default=DEFAULT_DECODER, help="Decoder (Hub id or local path).")
     parser.add_argument(
         "--trust_remote_code",
@@ -118,7 +173,12 @@ def parse_args() -> argparse.Namespace:
         help="Results directory (one folder per method and benchmark).",
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Random seed.")
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    try:
+        _validate_contexts_arg(args.method, args.contexts, check_file=False)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
 
 
 def method_label(method: str, top_k: int) -> str:
@@ -129,7 +189,7 @@ def method_label(method: str, top_k: int) -> str:
         top_k: Retrieval depth.
 
     Returns:
-        ``closed_book``, ``rag_top<k>`` or ``full_context``.
+        ``closed_book``, ``rag_top<k>``, ``full_context`` or ``precomputed``.
     """
     return f"{RAG}_top{top_k}" if method == RAG else method
 
@@ -168,6 +228,108 @@ def retrieve(dataset: Dataset, store: EmbeddingStore, top_k: int) -> list[list[s
         order = similarities.argsort(descending=True)[: min(top_k, len(item[DOCUMENTS_COLUMN]))].tolist()
         retrieved.append([item[DOCUMENTS_COLUMN][index] for index in order])
     return retrieved
+
+
+def _preview(text: str) -> str:
+    """Format a bounded ``repr`` preview of ``text`` for error messages.
+
+    Args:
+        text: Text to format.
+
+    Returns:
+        ``repr(text)`` up to ``QUESTION_PREVIEW_CHARS`` characters, with ``...`` when truncated.
+    """
+    return repr(text) if len(text) <= QUESTION_PREVIEW_CHARS else f"{text[:QUESTION_PREVIEW_CHARS]!r}..."
+
+
+def _parse_context_record(raw_line: str, path: Path, line_number: int) -> tuple[str, int, str, list[str]]:
+    """Parse and type-check one non-empty JSONL line of precomputed contexts.
+
+    Args:
+        raw_line: Raw line text from the JSONL file.
+        path: Source file path, used in error messages.
+        line_number: 1-based line number in ``path``.
+
+    Returns:
+        ``(benchmark, row, question, contexts)``.
+
+    Raises:
+        ValueError: If the line is not valid JSON or violates the record schema.
+    """
+    loc = f"{path}:{line_number}"
+    try:
+        record = json.loads(raw_line)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{loc}: invalid JSON: {exc.msg}.") from exc
+    if not isinstance(record, dict):
+        raise ValueError(f"{loc}: expected a JSON object, got {type(record).__name__}.")
+    if missing := sorted(REQUIRED_CONTEXT_FIELDS - record.keys()):
+        raise ValueError(f"{loc}: missing required field(s): {', '.join(missing)}.")
+    benchmark, row, question, contexts = record["benchmark"], record["row"], record["question"], record["contexts"]
+    if not isinstance(benchmark, str) or not benchmark.strip():
+        raise ValueError(f"{loc}: 'benchmark' must be a non-empty string.")
+    if isinstance(row, bool) or not isinstance(row, int) or row < 0:
+        raise ValueError(f"{loc}: 'row' must be a non-negative integer, got {row!r}.")
+    if not isinstance(question, str):
+        raise ValueError(f"{loc}: 'question' must be a string, got {type(question).__name__}.")
+    if not isinstance(contexts, list):
+        raise ValueError(f"{loc}: 'contexts' must be a list of strings, got {type(contexts).__name__}.")
+    for index, item in enumerate(contexts):
+        if not isinstance(item, str):
+            raise ValueError(f"{loc}: contexts[{index}] must be a string, got {type(item).__name__}.")
+    return benchmark, row, question, contexts
+
+
+def load_contexts(path: str | Path, benchmark: str, dataset: Dataset) -> list[list[str]]:
+    """Load, validate and align one benchmark's precomputed contexts from a JSONL file.
+
+    Args:
+        path: JSONL file with ``benchmark``, ``row``, ``question`` and ``contexts`` per line.
+        benchmark: Requested benchmark name.
+        dataset: Its evaluated split.
+
+    Returns:
+        Per-row context lists ordered by row index ``0..len(dataset) - 1``.
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist.
+        IsADirectoryError: If ``path`` is a directory.
+        ValueError: If the file is not valid UTF-8, violates the schema or does not align with ``dataset``.
+    """
+    resolved, questions = _require_contexts_file(path), [str(q) for q in dataset[QUESTION_COLUMN]]
+    by_row, other = {}, set()
+    try:
+        with open(resolved, encoding="utf-8-sig") as handle:
+            for line_no, raw_line in enumerate(handle, start=1):
+                if not raw_line.strip():
+                    continue
+                record_bench, row, question, contexts = _parse_context_record(raw_line, resolved, line_no)
+                if record_bench != benchmark:
+                    other.add(record_bench)
+                    continue
+                loc = f"{resolved}:{line_no}"
+                if row >= len(questions):
+                    raise ValueError(f"{loc}: row {row} out of range for {benchmark!r} ({len(questions)} rows).")
+                if row in by_row:
+                    raise ValueError(f"{loc}: duplicate {benchmark!r} row {row} (first seen on line {by_row[row][0]}).")
+                if question != questions[row]:
+                    raise ValueError(
+                        f"{loc}: question mismatch for {benchmark!r} row {row}: "
+                        f"expected {_preview(questions[row])}, got {_preview(question)}."
+                    )
+                by_row[row] = (line_no, list(contexts))
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{resolved}: file is not valid UTF-8.") from exc
+    if len(by_row) != len(questions):
+        missing = [str(i) for i in range(len(questions)) if i not in by_row]
+        shown = ", ".join(missing[:MISSING_ROWS_PREVIEW]) + (", ..." if len(missing) > MISSING_ROWS_PREVIEW else "")
+        found = sorted(other | ({benchmark} if by_row else set()))
+        hint = f" (file contains benchmarks: {', '.join(found)})" if other else ""
+        raise ValueError(
+            f"{resolved}: benchmark {benchmark!r} is missing {len(missing)} of {len(questions)} rows "
+            f"(missing rows: {shown}){hint}."
+        )
+    return [by_row[row][1] for row in range(len(questions))]
 
 
 def user_message(documents: list[str], question: str, suffix: str) -> str:
@@ -257,8 +419,9 @@ def prepare_prompts(benchmark: Benchmark, args: argparse.Namespace, tokenizer: P
     Returns:
         The prompts with their split, fit-rate summary and engine settings.
     """
+    _validate_contexts_arg(args.method, getattr(args, "contexts", None))
     root = ensure_data(benchmark.config, [benchmark.split], repo=args.data_repo, data_dir=args.data_dir)
-    columns = EVAL_COLUMNS if args.method == CLOSED_BOOK else [*EVAL_COLUMNS, DOCUMENTS_COLUMN]
+    columns = EVAL_COLUMNS if args.method in (CLOSED_BOOK, PRECOMPUTED) else [*EVAL_COLUMNS, DOCUMENTS_COLUMN]
     if args.method == RAG:
         ensure_embeddings(
             benchmark.config,
@@ -274,6 +437,8 @@ def prepare_prompts(benchmark: Benchmark, args: argparse.Namespace, tokenizer: P
         dataset = load_split(benchmark.config, benchmark.split, root, columns)
         if args.method == FULL_CONTEXT:
             documents = [list(docs) for docs in dataset[DOCUMENTS_COLUMN]]
+        elif args.method == PRECOMPUTED:
+            documents = load_contexts(args.contexts, benchmark.name, dataset)
         else:
             documents = [[] for _ in range(len(dataset))]
     check_scoring_inputs(benchmark, dataset)
@@ -362,6 +527,7 @@ def main(args: argparse.Namespace) -> None:
     Args:
         args: Parsed command-line arguments.
     """
+    _validate_contexts_arg(args.method, getattr(args, "contexts", None))
     os.environ.setdefault(VLLM_MULTIPROC_VARIABLE, "spawn")
     seed_everything(args.seed)
     tokenizer = AutoTokenizer.from_pretrained(

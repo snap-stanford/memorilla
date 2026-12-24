@@ -331,8 +331,10 @@ def choice_index(choices: Sequence[str], reference: str) -> int:
         The index of the first choice equal to ``reference``.
 
     Raises:
-        ValueError: If no choice equals the reference.
+        ValueError: If the reference is blank or no choice equals it.
     """
+    if not reference.strip():
+        raise ValueError("The reference answer must not be empty.")
     stripped = [choice.strip() for choice in choices]
     if reference.strip() not in stripped:
         raise ValueError(f"Reference answer {reference!r} is not one of the choices {list(choices)}.")
@@ -356,10 +358,11 @@ def choice_predictions(
     """
     selected = []
     for embedding, candidates, texts in zip(prediction_embeddings, choice_embeddings, choices, strict=True):
+        nonempty = [index for index, text in enumerate(texts) if text.strip()]
+        if not nonempty:
+            raise ValueError("Each example must have at least one non-empty choice.")
         similarities = np.full(len(texts), -np.inf)
-        similarities[[index for index, text in enumerate(texts) if text.strip()]] = cosine_similarity(
-            embedding, candidates
-        )
+        similarities[nonempty] = cosine_similarity(embedding, candidates)
         selected.append(int(np.argmax(similarities)))
     return selected
 

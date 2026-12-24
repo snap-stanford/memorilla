@@ -140,6 +140,15 @@ def test_choice_predictions_never_pick_empty_choices() -> None:
     assert choice_predictions(predictions, choice_embeddings, choices) == [2, 1]
 
 
+def test_all_blank_choices_are_invalid() -> None:
+    """A row without a real answer cannot be scored as correct."""
+    with pytest.raises(ValueError, match="non-empty"):
+        choice_predictions(np.array([[1.0, 0.0]]), [np.empty((0, 2))], [["", " "]])
+
+    with pytest.raises(ValueError, match="empty"):
+        choice_index(["", " "], "")
+
+
 def test_choice_index_ignores_whitespace() -> None:
     """The reference is located among the choices regardless of surrounding whitespace; a missing one raises."""
     assert choice_index(["paris ", "", "rome"], "rome") == 2

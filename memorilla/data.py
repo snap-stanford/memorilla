@@ -286,8 +286,10 @@ class MemoryCollator:
             else:
                 texts.append(prompt)
 
+        # The chat template already writes the special tokens, so a tokenizer that adds BOS must not add a second one.
         encoded = self.tokenizer(
             texts,
+            add_special_tokens=False,
             truncation=True,
             max_length=self.max_length,
             padding=True,

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from tokenizers import processors
 import torch
 from transformers import PreTrainedTokenizerFast
 
@@ -139,6 +140,23 @@ def test_training_batch(tokenizer: PreTrainedTokenizerFast, data_repo: Path) -> 
         assert not batch["doc_padding_mask"][row, :count].any()
         assert batch["doc_padding_mask"][row, count:].all()
         assert (batch["doc_embeds"][row, count:] == 0).all()
+
+
+def test_bos_from_chat_template_is_not_repeated(tokenizer: PreTrainedTokenizerFast, data_repo: Path) -> None:
+    """A tokenizer that adds BOS, like Llama or Gemma, yields one BOS and labels on the answer tokens only."""
+    bos, bos_id = "<|endoftext|>", tokenizer.convert_tokens_to_ids("<|endoftext|>")
+    tokenizer.backend_tokenizer.post_processor = processors.TemplateProcessing(
+        single=f"{bos} $A", special_tokens=[(bos, bos_id)]
+    )
+    tokenizer.chat_template = bos + tokenizer.chat_template
+
+    for train in (True, False):
+        collator, dataset, _ = make_collator(tokenizer, data_repo, train=train)
+        batch = collator([dataset[0]])
+        assert (batch["input_ids"][0] == bos_id).sum() == 1
+        if train:
+            supervised = batch["labels"][0][batch["labels"][0] != IGNORE_INDEX].tolist()
+            assert supervised == tokenizer.encode(dataset[0]["answer"] + "<|im_end|>", add_special_tokens=False)
 
 
 def test_generation_batch_with_suffix(tokenizer: PreTrainedTokenizerFast, data_repo: Path) -> None:

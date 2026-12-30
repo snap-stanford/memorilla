@@ -106,6 +106,7 @@ def test_token_f1() -> None:
     """Token F1 uses clipped counts of lower-cased whitespace tokens."""
     assert token_f1(["the cat sat"], ["The cat"]) == pytest.approx(2 * (2 / 3) * 1 / (2 / 3 + 1))
     assert token_f1(["a a b"], ["a c"]) == pytest.approx(2 * (1 / 3) * (1 / 2) / (1 / 3 + 1 / 2))
+    assert token_f1(["a a a b c"], ["a a b b b"]) == pytest.approx(3 / 5)
     assert token_f1(["", "x"], ["y", "z"]) == 0.0
 
 

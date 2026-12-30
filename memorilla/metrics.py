@@ -3,6 +3,7 @@
 All metrics are returned as fractions in ``[0, 1]``; ``write_metrics`` reports them as percentages.
 """
 
+from collections import Counter
 from collections.abc import Sequence
 from itertools import chain
 import json
@@ -137,7 +138,7 @@ def token_f1(predictions: Sequence[str], references: Sequence[str]) -> float:
         if not predicted or not gold:
             scores.append(0.0)
             continue
-        overlap = sum(min(predicted.count(token), gold.count(token)) for token in set(predicted) & set(gold))
+        overlap = (Counter(predicted) & Counter(gold)).total()
         if overlap == 0:
             scores.append(0.0)
             continue

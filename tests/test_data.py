@@ -3,7 +3,6 @@
 from pathlib import Path
 
 import pytest
-from tokenizers import processors
 import torch
 from transformers import PreTrainedTokenizerFast
 
@@ -20,7 +19,7 @@ from memorilla.data import (
 )
 from memorilla.embeddings import EmbeddingStore
 from memorilla.utils import MEMORY_TOKEN, prepare_tokenizer
-from tests.helpers import make_rows, write_split
+from tests.helpers import add_bos, make_rows, write_split
 
 NUM_MEMORIES = 3
 SYSTEM_PROMPT = "You are a helpful assistant"
@@ -143,20 +142,22 @@ def test_training_batch(tokenizer: PreTrainedTokenizerFast, data_repo: Path) -> 
 
 
 def test_bos_from_chat_template_is_not_repeated(tokenizer: PreTrainedTokenizerFast, data_repo: Path) -> None:
-    """A tokenizer that adds BOS, like Llama or Gemma, yields one BOS and labels on the answer tokens only."""
-    bos, bos_id = "<|endoftext|>", tokenizer.convert_tokens_to_ids("<|endoftext|>")
-    tokenizer.backend_tokenizer.post_processor = processors.TemplateProcessing(
-        single=f"{bos} $A", special_tokens=[(bos, bos_id)]
-    )
-    tokenizer.chat_template = bos + tokenizer.chat_template
+    """A tokenizer that adds BOS yields one BOS per row and labels on the answer tokens only, also when padded."""
+    bos_id = add_bos(tokenizer)
+    assert bos_id != tokenizer.pad_token_id
 
     for train in (True, False):
         collator, dataset, _ = make_collator(tokenizer, data_repo, train=train)
-        batch = collator([dataset[0]])
-        assert (batch["input_ids"][0] == bos_id).sum() == 1
-        if train:
-            supervised = batch["labels"][0][batch["labels"][0] != IGNORE_INDEX].tolist()
-            assert supervised == tokenizer.encode(dataset[0]["answer"] + "<|im_end|>", add_special_tokens=False)
+        items = [dataset[0], dataset[1]]
+        batch = collator(items)
+        lengths = batch["attention_mask"].sum(dim=1)
+        assert lengths[0] != lengths[1]  # one row is left padded
+        for row, item in enumerate(items):
+            tokens = batch["input_ids"][row][batch["attention_mask"][row].bool()]
+            assert tokens[0] == bos_id and (tokens == bos_id).sum() == 1
+            if train:
+                supervised = batch["labels"][row][batch["labels"][row] != IGNORE_INDEX].tolist()
+                assert supervised == tokenizer.encode(item["answer"] + "<|im_end|>", add_special_tokens=False)
 
 
 def test_generation_batch_with_suffix(tokenizer: PreTrainedTokenizerFast, data_repo: Path) -> None:

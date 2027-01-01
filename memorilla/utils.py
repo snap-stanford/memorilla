@@ -63,7 +63,10 @@ def prepare_tokenizer(tokenizer: PreTrainedTokenizerBase) -> int:
     """
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    tokenizer.add_special_tokens({"additional_special_tokens": [MEMORY_TOKEN]})
+    tokenizer.add_special_tokens(
+        {"additional_special_tokens": [MEMORY_TOKEN]},
+        replace_additional_special_tokens=False,
+    )
     return tokenizer.convert_tokens_to_ids(MEMORY_TOKEN)
 
 

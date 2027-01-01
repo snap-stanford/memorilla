@@ -347,7 +347,7 @@ class MemoryVLLM:
             question_embeds = embeddings[-1:]
         messages = build_messages(question, system_prompt, num_memories=self.memory.num_memories)
         prompt = apply_chat_template(self.tokenizer, messages, add_generation_prompt=True)
-        inputs = self.tokenizer(prompt, return_tensors="pt")
+        inputs = self.tokenizer(prompt, add_special_tokens=False, return_tensors="pt")
         memory_tokens = self.memory_tokens(collection, question_embeds)
         (answer,) = self.decode(inputs["input_ids"], inputs["attention_mask"], memory_tokens, max_new_tokens)
         return answer.strip()

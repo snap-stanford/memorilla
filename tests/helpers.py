@@ -6,7 +6,7 @@ import zlib
 
 from datasets import Dataset
 import numpy as np
-from tokenizers import Tokenizer, models, pre_tokenizers
+from tokenizers import Tokenizer, models, pre_tokenizers, processors
 from transformers import PreTrainedTokenizerFast
 
 from memorilla.embeddings import EmbeddingWriter, embedding_dir
@@ -107,6 +107,24 @@ def build_tokenizer() -> PreTrainedTokenizerFast:
     )
     tokenizer.chat_template = CHAT_TEMPLATE
     return tokenizer
+
+
+def add_bos(tokenizer: PreTrainedTokenizerFast) -> int:
+    """Make a tokenizer add BOS, like Llama or Gemma: the encoder and the chat template both write it.
+
+    Args:
+        tokenizer: Tokenizer to change in place.
+
+    Returns:
+        The id of the BOS token, which differs from the padding id.
+    """
+    bos = "<|bos|>"
+    tokenizer.add_special_tokens({"bos_token": bos})
+    tokenizer.backend_tokenizer.post_processor = processors.TemplateProcessing(
+        single=f"{bos} $A", special_tokens=[(bos, tokenizer.bos_token_id)]
+    )
+    tokenizer.chat_template = bos + tokenizer.chat_template
+    return tokenizer.bos_token_id
 
 
 def make_rows() -> list[dict[str, Any]]:

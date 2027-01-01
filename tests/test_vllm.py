@@ -9,12 +9,13 @@ import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+from transformers import PreTrainedTokenizerFast
 
 from memorilla.data import DEFAULT_SYSTEM_PROMPT, apply_chat_template, build_messages
 from memorilla.memory import MemoryModule
 from memorilla.paths import DEFAULT_DECODER, DEFAULT_ENCODER
 from memorilla.utils import prepare_tokenizer
-from tests.helpers import EMBEDDING_DIM, FakeEncoder, build_tokenizer
+from tests.helpers import EMBEDDING_DIM, FakeEncoder, add_bos, build_tokenizer
 
 HIDDEN_SIZE = 16
 NUM_MEMORIES = 2
@@ -72,12 +73,18 @@ def make_memory() -> MemoryModule:
     return MemoryModule(EMBEDDING_DIM, HIDDEN_SIZE, num_memories=NUM_MEMORIES, num_heads=2, dropout=0.0).eval()
 
 
-def make_model(vllm_module: ModuleType, encoder: FakeEncoder | None, **memory_options: Any) -> Any:
+def make_model(
+    vllm_module: ModuleType,
+    encoder: FakeEncoder | None,
+    tokenizer: PreTrainedTokenizerFast | None = None,
+    **memory_options: Any,
+) -> Any:
     """Assemble a ``MemoryVLLM`` on CPU around fake engines, without starting vLLM.
 
     Args:
         vllm_module: The ``memorilla.vllm`` module.
         encoder: Embedding engine, or None.
+        tokenizer: Decoder tokenizer; None uses the test tokenizer.
         **memory_options: Arguments of ``set_memory_options``.
 
     Returns:
@@ -86,7 +93,7 @@ def make_model(vllm_module: ModuleType, encoder: FakeEncoder | None, **memory_op
     model = vllm_module.MemoryVLLM.__new__(vllm_module.MemoryVLLM)
     model.device = torch.device("cpu")
     model.memory = make_memory().to(torch.bfloat16)
-    model.tokenizer = build_tokenizer()
+    model.tokenizer = tokenizer or build_tokenizer()
     model.memory_token_id = prepare_tokenizer(model.tokenizer)
     # Zero token embeddings make the scattered memory tokens exact: 0 + (memory - 0) == memory.
     model.embed_tokens = nn.Embedding.from_pretrained(
@@ -102,7 +109,7 @@ def sent_memory_tokens(model: Any) -> torch.Tensor:
     """Return the memory tokens of the last request the decoder received."""
     messages = build_messages(QUESTION, DEFAULT_SYSTEM_PROMPT, num_memories=NUM_MEMORIES)
     prompt = apply_chat_template(model.tokenizer, messages, add_generation_prompt=True)
-    input_ids = model.tokenizer(prompt, return_tensors="pt")["input_ids"][0]
+    input_ids = model.tokenizer(prompt, add_special_tokens=False, return_tensors="pt")["input_ids"][0]
     return model.engine.requests[-1]["prompt_embeds"][input_ids == model.memory_token_id]
 
 
@@ -114,7 +121,7 @@ def test_answer_fills_the_memory_positions(vllm_module: ModuleType, fake_encoder
 
     messages = build_messages(QUESTION, DEFAULT_SYSTEM_PROMPT, num_memories=NUM_MEMORIES)
     prompt = apply_chat_template(model.tokenizer, messages, add_generation_prompt=True)
-    input_ids = model.tokenizer(prompt, return_tensors="pt")["input_ids"][0]
+    input_ids = model.tokenizer(prompt, add_special_tokens=False, return_tensors="pt")["input_ids"][0]
     vectors = torch.from_numpy(np.stack([fake_encoder.vector(text) for text in [*DOCUMENTS, QUESTION]]))
     vectors = vectors.to(torch.float16).to(torch.bfloat16)  # the encoder's float16 output, cast like ``generate``
     with torch.inference_mode():
@@ -124,6 +131,20 @@ def test_answer_fills_the_memory_positions(vllm_module: ModuleType, fake_encoder
     assert request["prompt_embeds"].shape == (len(input_ids), HIDDEN_SIZE)
     assert torch.equal(request["prompt_embeds"][input_ids == model.memory_token_id], memory_tokens[0])
     assert model.engine.sampling.max_tokens == 8 and model.engine.sampling.temperature == 0.0
+
+
+def test_answer_does_not_repeat_the_bos_token(vllm_module: ModuleType, fake_encoder: FakeEncoder) -> None:
+    """With a tokenizer that adds BOS, ``answer`` sends only the BOS token of the chat template."""
+    tokenizer = build_tokenizer()
+    bos_id = add_bos(tokenizer)
+    model = make_model(vllm_module, fake_encoder, tokenizer)
+    # Mark BOS with ones; every other token embedding stays zero.
+    model.embed_tokens.weight[bos_id] = 1.0
+    assert model.answer(QUESTION, DOCUMENTS) == "paris"
+
+    (request,) = model.engine.requests
+    is_bos = (request["prompt_embeds"] == 1.0).all(dim=-1)
+    assert is_bos[0] and is_bos.sum() == 1
 
 
 def test_answer_needs_an_encoder(vllm_module: ModuleType) -> None:

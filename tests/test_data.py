@@ -176,6 +176,21 @@ def test_generation_batch_with_suffix(tokenizer: PreTrainedTokenizerFast, data_r
     assert torch.equal(batch["question_embeds"], reference["question_embeds"])
 
 
+def test_prepare_tokenizer_preserves_existing_special_tokens(tokenizer: PreTrainedTokenizerFast) -> None:
+    """Registering the memory token keeps pre-existing additional special tokens and is idempotent."""
+    existing = list(tokenizer.additional_special_tokens)
+    assert existing == ["<|im_start|>", "<|im_end|>"]
+
+    first_id = prepare_tokenizer(tokenizer)
+    assert tokenizer.additional_special_tokens == [*existing, MEMORY_TOKEN]
+    assert "<|im_start|>" in tokenizer.all_special_tokens
+    assert MEMORY_TOKEN in tokenizer.all_special_tokens
+
+    second_id = prepare_tokenizer(tokenizer)
+    assert second_id == first_id
+    assert tokenizer.additional_special_tokens == [*existing, MEMORY_TOKEN]
+
+
 def test_truncation_respects_max_length(tokenizer: PreTrainedTokenizerFast, data_repo: Path) -> None:
     """Tokenised examples never exceed ``max_length``."""
     collator, dataset, _ = make_collator(tokenizer, data_repo, train=True)

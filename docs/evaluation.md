@@ -48,7 +48,8 @@ pays off when a collection answers many questions, and `--compile_memory` runs t
 ## Baselines
 
 ```bash
-python evaluate_baselines.py --benchmark <name|all> --method closed_book|rag|full_context [--top_k 5]
+python evaluate_baselines.py --benchmark <name|all> --method closed_book|rag|full_context|precomputed \
+  [--top_k 5] [--contexts <file.jsonl>]
 ```
 
 The baselines give the same frozen decoder the documents as text in the user turn, followed by the question:
@@ -57,12 +58,19 @@ The baselines give the same frozen decoder the documents as text in the user tur
 - **rag**: the `top_k` documents most cosine-similar to the question (same embeddings as Memorilla), most similar
   first, separated by blank lines.
 - **full_context**: every document in stored order.
+- **precomputed**: externally supplied document lists loaded from `--contexts <file.jsonl>` (relative paths resolve
+  against `MEMORILLA_HOME`, like the other CLI paths), placed in the user turn in the given order. Each JSONL line is
+  an object with `benchmark` (benchmark name), `row` (0-based split row index), `question` (exact row question) and
+  `contexts` (list of strings; `[]` runs that row closed-book). Every row of each requested benchmark must appear
+  exactly once, and a `question` mismatch fails at load time.
 
 Their prompts (system prompt, answer-format suffix and generation budget) are set per benchmark by `BaselineProtocol`
-in `memorilla/benchmarks.py` and differ from Memorilla's evaluation prompts. Closed-book and RAG run with a
+in `memorilla/benchmarks.py` and differ from Memorilla's evaluation prompts. Closed-book, RAG and precomputed run with a
 32,768-token context. Full context uses 40,960 tokens for `pmv2`, 65,536 for `pv4` (YaRN x2), 131,072 for
 `narrativeqa` and `triviaqa` (YaRN x4), 32,768 for `lamp4` and 8,192 for `factkg`, `pubmedqa` and `lamp7`; the
 131,072-token runs need an 80 GB card. Prompts that do not fit are truncated from the front of the whole chat prompt
 (the system prompt and chat header go first), so the question is always kept, and `context.json` reports how many fit;
 if a long-context run runs out of GPU memory, pass `--max_num_seqs <n>`. Outputs go to
-`results/baselines/<closed_book|rag_top<k>|full_context>/<benchmark>/` and are scored exactly like Memorilla's.
+`results/baselines/<closed_book|rag_top<k>|full_context|precomputed>/<benchmark>/` and are scored exactly like
+Memorilla's; pass a distinct `--output_dir` per external system to avoid overwriting
+`results/baselines/precomputed/<benchmark>/`.

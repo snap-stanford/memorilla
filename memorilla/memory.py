@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 
+from safetensors.torch import load_file, save_file
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -23,6 +24,7 @@ DEFAULT_NUM_CROSS_ATTN_LAYERS = 2
 DEFAULT_DROPOUT = 0.1
 FFN_EXPANSION = 4
 CACHE_CHUNK_SIZE = 65_536  # documents projected at a time by MemoryModule.write_cache
+CACHE_FILE = "cache.safetensors"
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,48 @@ class MemoryCache:
     def nbytes(self) -> int:
         """Bytes held by the keys and values."""
         return sum(tensor.numel() * tensor.element_size() for layer in self.layers for tensor in layer)
+
+    def save(self, directory: str | Path) -> Path:
+        """Write the cache to ``cache.safetensors`` in ``directory``.
+
+        Args:
+            directory: Output directory, created if needed.
+
+        Returns:
+            The output directory.
+        """
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        tensors: dict[str, torch.Tensor] = {}
+        for index, (keys, values) in enumerate(self.layers):
+            tensors[f"keys.{index}"] = keys.contiguous()
+            tensors[f"values.{index}"] = values.contiguous()
+        if self.padding_mask is not None:
+            tensors["padding_mask"] = self.padding_mask.contiguous()
+        save_file(tensors, str(directory / CACHE_FILE))
+        return directory
+
+    @classmethod
+    def load(cls, path: str | Path) -> "MemoryCache":
+        """Read a cache written by ``save``.
+
+        Args:
+            path: Cache directory or ``cache.safetensors`` file.
+
+        Returns:
+            The cache, on CPU.
+
+        Raises:
+            FileNotFoundError: If the path holds no cache file.
+        """
+        path = Path(path).expanduser()
+        file = path / CACHE_FILE if path.is_dir() else path
+        if not file.exists():
+            raise FileNotFoundError(f"No memory cache found at {file}.")
+        tensors = load_file(str(file))
+        indices = sorted(int(key.split(".")[1]) for key in tensors if key.startswith("keys."))
+        layers = [(tensors[f"keys.{index}"], tensors[f"values.{index}"]) for index in indices]
+        return cls(layers, tensors.get("padding_mask"))
 
 
 def _count_layers(state: dict[str, torch.Tensor], pattern: str) -> int:
